@@ -20,9 +20,23 @@ def set_color(name, c):
         #bsdf.inputs[3].default_value = (c[0], c[1], c[2], 1)
         # For eevee we have to use proper materials to get transparency
         if c[3] < 1:
-            bsdf.inputs[21].default_value = c[3]
+            try:
+                bsdf.inputs["Alpha"].default_value = c[3]
+            except:
+                bsdf.inputs[21].default_value = c[3]
             mat.blend_method = 'BLEND'
             mat.shadow_method = 'NONE'
+
+
+def align_camera():
+    """Align camera to frame the neurons."""
+    # Select only the neuron meshes - lights and camera would otherwise be
+    # included in the view and the neuropil backdrop would dominate the frame
+    bpy.ops.object.select_all(action='DESELECT')
+    for ob in bpy.data.objects:
+        ob.select_set(ob.type == 'MESH' and ob.name != 'neuropil')
+    bpy.ops.view3d.camera_to_view_selected()
+    bpy.ops.object.select_all(action='DESELECT')
 
 
 if __name__ == '__main__':
@@ -66,9 +80,12 @@ if __name__ == '__main__':
         #bpy.data.scenes["Scene"].display.shading.shadow_intensity = .5
         bpy.data.scenes["Scene"].display.shading.light = 'MATCAP'
         bpy.data.scenes["Scene"].display.shading.studio_light = 'ceramic_lightbulb.exr'
-        bpy.data.scenes["Scene"].display.shading.show_object_outline = True
+        bpy.data.scenes["Scene"].display.shading.show_object_outline = False
     elif "$STYLE" == 'eevee':
         bpy.context.scene.eevee.taa_render_samples = $SAMPLES
+        bpy.context.scene.eevee.use_gtao = True  # ambient occlusion
+
+        # Add main light
         bpy.ops.object.light_add(type='SUN',
                                  align='WORLD',
                                  location=(34.79918670654297, 9.324756622314453, 7.474506378173828),
@@ -77,6 +94,29 @@ if __name__ == '__main__':
         l.rotation_euler = (3.828986167907715, -0.04730623587965965, 0.9500978589057922)
         l.data.energy = 2
         l.data.angle = 1  # lower = sharper shadows
+
+        # Add secondary light
+        bpy.ops.object.light_add(type='SUN',
+                                 align='WORLD',
+                                 location=(85, -40, 65),
+                                 scale=(1, 1, 1))
+        l = bpy.data.objects['Sun.001']
+        l.rotation_euler = (6.2831854820251465, -0.6981316804885864, 2.4434609413146973)
+        l.data.energy = 0.1         # very little energy
+        l.data.use_shadow = False   # no shadow
+
+        if $INDIRECT_LIGHTING:
+            bpy.ops.object.lightprobe_add(type='GRID', radius=1, enter_editmode=False, align='WORLD', location=(0, 0, 0), scale=(1, 1, 1))
+            ir = bpy.data.objects['IrradianceVolume']
+            ir.location = (52.0, -14.0, 23.0)
+            ir.scale = (43.0, 23.0, 23.0)
+            ir.data.grid_resolution_x = 10
+            ir.data.grid_resolution_y = 5
+            ir.data.grid_resolution_z = 5
+            bpy.context.scene.eevee.gi_diffuse_bounces = 3
+            bpy.ops.scene.light_cache_bake()
+
+
 
     colors = $COLORS
     if colors:
@@ -134,7 +174,7 @@ if __name__ == '__main__':
         else:
             c.rotation_euler = (4.71238899230957, -0.0, 0.)
             c.location = (53.0392951965332, 77.42987060546875, 23.135988235473633)
-            c.data.lens = 40
+            c.data.lens = 35
             c.data.type = 'PERSP'
 
             if "neuropil" in bpy.data.objects:
@@ -142,6 +182,10 @@ if __name__ == '__main__':
                 if "$STYLE" == 'eevee':
                     mat.show_transparent_back = True
                     mat.use_backface_culling = False
+
+        if $ALIGN:
+            print("Aligning camera to objects.")
+            align_camera()
 
         if $RENDER:
             path = '.'.join(imagepath.split('.')[:-1])

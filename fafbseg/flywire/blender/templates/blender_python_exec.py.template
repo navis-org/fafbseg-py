@@ -1,0 +1,5 @@
+import sys
+
+if __name__ == '__main__':
+    with open('$FILE', 'w') as f:
+        f.write(sys.executable)
