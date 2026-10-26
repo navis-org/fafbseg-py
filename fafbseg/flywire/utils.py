@@ -23,6 +23,7 @@ import requests
 import warnings
 
 from caveclient import CAVEclient
+from caveclient.datastack_lookup import handle_server_address
 from pathlib import Path
 from importlib import reload
 from zipfile import ZipFile
@@ -131,7 +132,7 @@ def match_dtype(x, target_dt):
     return x
 
 
-def set_default_dataset(dataset):
+def set_default_dataset(dataset, server_address=None):
     """Set the default FlyWire dataset for this session.
 
     Alternatively, you can also use a FLYWIRE_DEFAULT_DATASET environment
@@ -139,8 +140,16 @@ def set_default_dataset(dataset):
 
     Parameters
     ----------
-    dataset :   "production" | "public" | "sandbox" | "flat_630"
-                Dataset to be used by default.
+    dataset :   "production" | "public" | "sandbox" | "flat_630" | str
+                Dataset to be used by default. This can also be the name of
+                any other CAVE datastack.
+    server_address : str, optional
+                For CAVE datastacks hosted on a server other than the default
+                global server, provide the server address here - e.g.
+                "https://proofreading.zetta.ai". The address is stored in
+                caveclient's local datastack-to-server map, i.e. subsequent
+                calls to e.g. `get_cave_client` (even in future sessions)
+                will automatically use it for this dataset.
 
     Examples
     --------
@@ -148,10 +157,46 @@ def set_default_dataset(dataset):
     >>> flywire.set_default_dataset('public')
     Default dataset set to "public".
 
+    Use a datastack hosted on a non-default CAVE server:
+
+    >>> flywire.set_default_dataset('kronauer_ant',
+    ...                             server_address='https://proofreading.zetta.ai')  # doctest: +SKIP
+    Default dataset set to "kronauer_ant".
+
     """
-    if dataset not in FLYWIRE_URLS and dataset not in get_cave_datastacks():
+    if server_address is not None:
+        # Try validating against the datastacks hosted on that server but
+        # don't fail if we can't get a listing (some servers require
+        # authentication even for that)
+        try:
+            datastacks = get_cave_datastacks(server_address)
+        except Exception as e:
+            warnings.warn(
+                f"Unable to validate `dataset` against {server_address} "
+                f'("{e}"). Registering "{dataset}" anyway - please make sure '
+                "the spelling is correct."
+            )
+        else:
+            if dataset not in datastacks:
+                raise ValueError(
+                    f"`dataset` must be one of the datastacks hosted at "
+                    f"{server_address}: {', '.join(datastacks)}."
+                )
+        # Store the address in caveclient's local datastack-to-server map so
+        # that subsequent calls (incl. in future sessions) can resolve it
+        handle_server_address(dataset, server_address, write=True)
+        get_server_address.cache_clear()
+    elif (
+        dataset not in FLYWIRE_URLS
+        and get_server_address(dataset) is None
+        and dataset not in get_cave_datastacks()
+    ):
         datasets = np.unique(list(FLYWIRE_URLS) + get_cave_datastacks())
-        raise ValueError(f"`dataset` must be one of: {', '.join(datasets)}.")
+        raise ValueError(
+            f"`dataset` must be one of: {', '.join(datasets)}. For datastacks "
+            "hosted on a non-default CAVE server, please also provide a "
+            "`server_address`."
+        )
 
     global DEFAULT_DATASET
     DEFAULT_DATASET = dataset
@@ -283,21 +328,57 @@ def get_synapse_areas(ind):
 
 
 @functools.lru_cache
-def get_cave_datastacks():
-    """Get available CAVE datastacks."""
-    return CAVEclient().info.get_datastacks()
+def get_server_address(datastack, server_address=None):
+    """Resolve the CAVE server address for a given datastack.
+
+    Returns the explicitly provided address or, failing that, looks up the
+    datastack in caveclient's local datastack-to-server map (populated e.g.
+    via `set_default_dataset`, which also clears this cache). Returns ``None``
+    (i.e. the default global server) if neither is available.
+    """
+    if server_address is None:
+        server_address = handle_server_address(datastack, None)
+    return server_address
 
 
 @functools.lru_cache
-def get_datastack_segmentation_source(datastack):
-    """Get segmentation source for given CAVE datastack."""
-    return CAVEclient().info.get_datastack_info(datastack_name=datastack)[
-        "segmentation_source"
-    ]
+def get_cave_datastacks(server_address=None):
+    """Get available CAVE datastacks.
+
+    Parameters
+    ----------
+    server_address : str, optional
+                Address of the CAVE server to query. Defaults to the global
+                server.
+
+    """
+    return CAVEclient(server_address=server_address).info.get_datastacks()
+
+
+@functools.lru_cache
+def get_datastack_segmentation_source(datastack, server_address=None):
+    """Get segmentation source for given CAVE datastack.
+
+    Parameters
+    ----------
+    datastack : str
+                Name of the datastack.
+    server_address : str, optional
+                Address of the CAVE server hosting the datastack. If not
+                provided, we will check caveclient's local datastack-to-server
+                map and fall back to the global server.
+
+    """
+    server_address = get_server_address(datastack, server_address)
+    return CAVEclient(server_address=server_address).info.get_datastack_info(
+        datastack_name=datastack
+    )["segmentation_source"]
 
 
 @inject_dataset()
-def get_cave_client(*, dataset=None, token=None, check_stale=True, force_new=False):
+def get_cave_client(
+    *, dataset=None, server_address=None, token=None, check_stale=True, force_new=False
+):
     """Get CAVE client.
 
     Currently, the CAVE client pulls the available materialization versions
@@ -314,7 +395,14 @@ def get_cave_client(*, dataset=None, token=None, check_stale=True, force_new=Fal
                     production dataset. Access to the latter requires additional
                     permissions. Note that under the hood we also map
                     "flat_783" and "flat_630" the public dataset but this
-                    is for internal purposes only.
+                    is for internal purposes only. This can also be the name
+                    of any other CAVE datastack.
+    server_address : str, optional
+                    For CAVE datastacks hosted on a server other than the
+                    default global server, provide the server address here -
+                    e.g. "https://proofreading.zetta.ai". If not provided,
+                    we will fall back to any address previously registered
+                    for this dataset (see `set_default_dataset`).
     token :         str, optional
                     Your chunked graph secret (i.e. "CAVE secret"). If not
                     provided will try reading via cloud-volume.
@@ -331,20 +419,29 @@ def get_cave_client(*, dataset=None, token=None, check_stale=True, force_new=Fal
     CAVEclient
 
     """
-    if not token:
-        token = get_chunkedgraph_secret()
-
     datastack = CAVE_DATASETS.get(dataset, dataset)
 
+    # Resolve the server address - either explicitly provided or registered
+    # for this datastack (e.g. via `set_default_dataset`); `None` means the
+    # default global server
+    server_address = get_server_address(datastack, server_address)
+
+    if not token and server_address is None:
+        # For non-default servers we leave it to caveclient to find a token
+        # (it checks for a `{server}-cave-secret.json` secrets file)
+        token = get_chunkedgraph_secret()
+
+    key = (datastack, server_address)
+
     # Check if cache is invalid
-    if datastack in cave_clients and not force_new and check_stale:
+    if key in cave_clients and not force_new and check_stale:
         now = pytz.UTC.localize(dt.datetime.utcnow())
-        if cave_clients[datastack]._expires_on <= now:
+        if cave_clients[key]._expires_on <= now:
             force_new = True
 
     # Initialize client if not in cache or if cache is stale
-    if datastack not in cave_clients or force_new:
-        client = CAVEclient(datastack, auth_token=token)
+    if key not in cave_clients or force_new:
+        client = CAVEclient(datastack, auth_token=token, server_address=server_address)
         client._created_at = dt.datetime.now()
         meta = client.materialize.get_versions_metadata()
         client._expires_on = min([v["expires_on"] for v in meta])
@@ -363,12 +460,12 @@ def get_cave_client(*, dataset=None, token=None, check_stale=True, force_new=Fal
 
         # Only store after we have set all extra properties to avoid
         # saving an incomplete client in case of an error
-        cave_clients[datastack] = client
+        cave_clients[key] = client
 
     # The public datastack configuration currently does not set the .synapse_table
     # That's intentional to avoid people using it - they are supposed to use the filtered view
     # However, we want to enable our users to do that if they want, so we will add it back
-    client = cave_clients[datastack]
+    client = cave_clients[key]
     if client.materialize.synapse_table is None:
         # The client.materialize.get_tables() call can fail if e.g. the datastack has no
         # materialized versions. Not a problem with FlyWire but some of the other stacks do.
@@ -486,8 +583,12 @@ def get_cloudvolume(dataset, **kwargs):
             # Map "production" and "sandbox" to their URLs
             if dataset in FLYWIRE_URLS:
                 dataset = FLYWIRE_URLS[dataset]
-            # Failing that, see if CAVE knows about them
-            elif dataset in get_cave_datastacks():
+            # Failing that, see if CAVE knows about them - either a datastack
+            # registered for a non-default server or one on the global server
+            elif (
+                get_server_address(dataset) is not None
+                or dataset in get_cave_datastacks()
+            ):
                 dataset = get_datastack_segmentation_source(dataset)
             # Otherwise we will assume that this already is a segmentation URL
 
