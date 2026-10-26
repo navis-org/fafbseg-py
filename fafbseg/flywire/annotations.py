@@ -2317,7 +2317,7 @@ class NeuronCriteria:
         # Make sure all criteria are valid fields
         for field in criteria:
             if field in self.available_fields():
-                break
+                continue
             bm = fw.process.extractBests(
                 field, self.available_fields().tolist(), scorer=fw.fuzz.token_sort_ratio
             )[0][0]
