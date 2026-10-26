@@ -58,6 +58,7 @@ AVAILABLE_FIELDS = [
     "root_id",
     #'pos_x', 'pos_y', 'pos_z', 'soma_x',  # skipping because numeric
     #'soma_y', 'soma_z', 'nucleus_id',  # skipping because numeric
+    #'supertype',  # skipping because numeric
     "flow",
     "super_class",
     "cell_class",
@@ -66,13 +67,18 @@ AVAILABLE_FIELDS = [
     "hemibrain_type",
     "ito_lee_hemilineage",
     "hartenstein_hemilineage",
-    "morphology_group",
+    "morphology_group",  # only in older annotation versions
     "top_nt",
     "known_nt",  # 'top_nt_conf',  # skipping because numeric
+    "known_nt_source",
     "side",
     "nerve",
     "fbbt_id",
     "status",
+    "dimorphism",
+    "matching_notes",
+    "fru_dsx",
+    "synonyms",
 ] + [
     "type",
     "community_annotation",
@@ -1302,9 +1308,9 @@ def search_annotations(
     >>> an.iloc[0]
     supervoxel_id               78112261444987077
     root_id                    720575940628857210
-    pos_x                                  109306
-    pos_y                                   50491
-    pos_z                                    3960
+    pos_x                                109306.0
+    pos_y                                 50491.0
+    pos_z                                  3960.0
     soma_x                               104904.0
     soma_y                                47464.0
     soma_z                                 5461.0
@@ -1313,18 +1319,24 @@ def search_annotations(
     super_class                           central
     cell_class                                NaN
     cell_sub_class                            NaN
-    cell_type                                 NaN
+    supertype                             12693.0
+    cell_type                               PS180
     hemibrain_type                          PS180
     ito_lee_hemilineage            SMPpv2_ventral
     hartenstein_hemilineage           CP1_ventral
-    morphology_group                          NaN
     top_nt                          acetylcholine
     top_nt_conf                          0.917977
+    known_nt                                  NaN
+    known_nt_source                           NaN
     side                                     left
     nerve                                     NaN
     vfb_id                               fw138205
     fbbt_id                         FBbt_20001935
     status                                    NaN
+    dimorphism                         isomorphic
+    matching_notes                            NaN
+    fru_dsx                                   NaN
+    synonyms                                  NaN
     Name: 0, dtype: object
 
     Search a term among all fields (this is a cell type):
@@ -2283,7 +2295,7 @@ class NeuronCriteria:
     multiple root IDs:
 
     >>> cn = flywire.get_connectivity(NC(hemibrain_type='DA1_lPN'))
-    Using annotation version "latest tagged release" (327ae7b from 2024-01-10) from https://github.com/flyconnectome/flywire_annotations.
+    Using annotation version "latest tagged release" (a83b277 from 2026-09-29) from https://github.com/flyconnectome/flywire_annotations.
     Found 15 neurons matching the given criteria.
     Using materialization version 783.
     >>> cn.head()
@@ -2425,6 +2437,12 @@ class NeuronCriteria:
                     ).drop_duplicates("root_id")
                 # Everything else is just a simple filter
                 else:
+                    if field not in ann.columns:
+                        raise ValueError(
+                            f'Field "{field}" does not exist in this version '
+                            "of the annotations. You may have to use a "
+                            "different `annotation_version`."
+                        )
                     ann = _filter_table(
                         ann, field, value, regex=self.regex, case=self.case
                     )
