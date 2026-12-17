@@ -16,6 +16,7 @@
 
 import navis
 import requests
+import time
 import warnings
 
 import numpy as np
@@ -38,10 +39,29 @@ class SpineService(ABC):
         """Return general info on given service."""
         if not hasattr(self, "_info"):
             url = self.makeurl("info")
-            resp = self.session.get(url)
+            resp = self.session.get(url, timeout=10)
             resp.raise_for_status()
             self._info = resp.json()
         return self._info
+
+    def serves(self, dataset):
+        """Check if this service serves `dataset`.
+
+        Returns False (with a warning) instead of raising if the service
+        can't be reached, so callers can fall back to another service. A
+        failure is remembered for 5 minutes to avoid waiting on every call.
+        """
+        if time.monotonic() < getattr(self, "_down_until", 0):
+            return False
+        try:
+            return dataset in self.info
+        except (requests.RequestException, ValueError) as e:
+            self._down_until = time.monotonic() + 300
+            warnings.warn(
+                f"Service at {self.base_url} not available ({type(e).__name__}); "
+                "skipping it for 5 minutes."
+            )
+            return False
 
     def urljoin(self, *args):
         """Join arguments into an url.

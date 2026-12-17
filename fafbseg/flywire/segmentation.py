@@ -640,57 +640,52 @@ def locs_to_supervoxels(
     else:
         segmentation = dataset
 
-    # Check if we can use spine (or any of the other available services)
-    if backend == "auto":
-        if any(segmentation in tr.info for tr in spine.lookup_services):
-            backend = "spine"
-        else:
-            backend = "cloudvolume"
-
-    if backend == "spine":
-        # Find a service that can handle this dataset
-        service = [tr for tr in spine.lookup_services if segmentation in tr.info]
-        if not service:
+    # Use the first look-up service that serves this dataset (services that
+    # can't be reached are skipped) and fall back to cloudvolume if none does
+    if backend != "cloudvolume":
+        service = next(
+            (tr for tr in spine.lookup_services if tr.serves(segmentation)), None
+        )
+        if service is not None:
+            return service.get_segids(
+                locs, segmentation=segmentation, coordinates=coordinates, mip=mip
+            )
+        if backend == "spine":
             raise ValueError(
                 f"No transform service found for dataset {segmentation}. Try using backend='cloudvolume'."
             )
-        service = service[0]
 
-        return service.get_segids(
-            locs, segmentation=segmentation, coordinates=coordinates, mip=mip
-        )
-    else:
-        vol = copy.deepcopy(get_cloudvolume(dataset))
+    vol = copy.deepcopy(get_cloudvolume(dataset))
 
-        # For cloudvolume the highest available mip is always 0
-        if mip < 0:
-            mip = abs(mip) - 1
-        vol.mip = mip
-        pl = GSPointLoader(vol)
+    # For cloudvolume the highest available mip is always 0
+    if mip < 0:
+        mip = abs(mip) - 1
+    vol.mip = mip
+    pl = GSPointLoader(vol)
 
-        # The GSPointLoader expects points in nanometers
-        if coordinates in ("voxel", "voxels"):
-            # For FlyWire we know the resolution
-            if dataset in ("public", "production", "sandbox", "flat_783", "flat_630"):
-                res = [4, 4, 40]
-            # For other datasets we have to look it up
-            else:
-                cc = get_cave_client(dataset=dataset)
-                res = np.array(
-                    [
-                        cc.info.get_datastack_info()["viewer_resolution_x"],
-                        cc.info.get_datastack_info()["viewer_resolution_y"],
-                        cc.info.get_datastack_info()["viewer_resolution_z"],
-                    ]
-                )
+    # The GSPointLoader expects points in nanometers
+    if coordinates in ("voxel", "voxels"):
+        # For FlyWire we know the resolution
+        if dataset in ("public", "production", "sandbox", "flat_783", "flat_630"):
+            res = [4, 4, 40]
+        # For other datasets we have to look it up
+        else:
+            cc = get_cave_client(dataset=dataset)
+            res = np.array(
+                [
+                    cc.info.get_datastack_info()["viewer_resolution_x"],
+                    cc.info.get_datastack_info()["viewer_resolution_y"],
+                    cc.info.get_datastack_info()["viewer_resolution_z"],
+                ]
+            )
 
-            locs = locs * res
+        locs = locs * res
 
-        pl.add_points(locs)
+    pl.add_points(locs)
 
-        points, data = pl.load_all(max_workers=4, progress=True, return_sorted=True)
+    points, data = pl.load_all(max_workers=4, progress=True, return_sorted=True)
 
-        return data
+    return data
 
 
 @inject_dataset()
